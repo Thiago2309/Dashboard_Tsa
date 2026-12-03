@@ -288,7 +288,9 @@ const LogisticaTabla = () => {
             }
 
             if (precio.precio_materia && precio.precio_materia > 0) {
-                total_materia = precio.precio_materia * metrosCubicosEfectivos;
+                total_materia = rowData.cantidad_viajes && rowData.cantidad_viajes > 0
+                    ? precio.precio_materia * metrosCubicosEfectivos * rowData.cantidad_viajes
+                    : precio.precio_materia * metrosCubicosEfectivos;
             }
 
             

@@ -110,7 +110,13 @@ export const updateBono = async (bono: Bono): Promise<Bono> => {
   const { data, error } = await supabase
     .from('bonos')
     .update({
-      ...bono,
+      id_operador: bono.id_operador,
+      monto: bono.monto,
+      tipo: bono.tipo,
+      descripcion: bono.descripcion,
+      fecha_inicio: bono.fecha_inicio,
+      fecha_fin: bono.fecha_fin,
+      activo: bono.activo,
       updated_at: new Date().toISOString()
     })
     .eq('id', bono.id)

@@ -30,7 +30,8 @@ import {
     fetchM3,
     fetchOperadores,
     checkFolioExists,
-    fetchInvitados
+    fetchInvitados,
+    recalcularTotalesTodosLosViajes
 } from '../../../../Services/BD/viajeService';
 import { DataTableFilterMeta } from 'primereact/datatable';
 import { InputNumber } from 'primereact/inputnumber';
@@ -173,6 +174,8 @@ const Crud = () => {
     const [viajeDialog, setViajeDialog] = useState(false);
     const [deleteViajeDialog, setDeleteViajeDialog] = useState(false);
     const [deleteViajesDialog, setDeleteViajesDialog] = useState(false);
+    const [recalcularViajesDialog, setRecalcularViajesDialog] = useState(false);
+    const [recalculandoViajes, setRecalculandoViajes] = useState(false);
     const [viaje, setViaje] = useState<Viaje>(emptyViaje);
     const [selectedViajes, setSelectedViajes] = useState<Viaje[]>([]);
     const [submitted, setSubmitted] = useState(false);
@@ -504,10 +507,15 @@ const Crud = () => {
                         precio_unidad_viaje: precio_unidad,
                         precio_materia_viaje: precio_materia,
                         // INC-0024: el material también se calcula aquí (precio material × m3), igual que en Notas
-                        // y Logística. Al editar sin cambiar la ruta se usa el precio de material guardado del
-                        // viaje, así que un viaje que no cobraba material sigue sin cobrarlo.
+                        // y Logística, multiplicado también por la cantidad de viajes (igual que el flete). Al
+                        // editar sin cambiar la ruta se usa el precio de material guardado del viaje, así que un
+                        // viaje que no cobraba material sigue sin cobrarlo.
                         // total_materia es NOT NULL en la base de datos: sin material se guarda 0 (INC-0029)
-                        total_materia: precio_materia > 0 ? precio_materia * metros_cubicos : 0
+                        total_materia: precio_materia > 0
+                            ? (viaje.cantidad_viajes && viaje.cantidad_viajes > 0
+                                ? precio_materia * metros_cubicos * viaje.cantidad_viajes
+                                : precio_materia * metros_cubicos)
+                            : 0
                     };
 
                     console.log('Objeto enviado a Supabase:', { ...viajeLimpio, id: viaje.id });
@@ -613,6 +621,38 @@ const Crud = () => {
             toast.current?.show({ severity: 'success', summary: 'Successful', detail: 'Viajes Deleted', life: 3000 });
         } catch (error) {
             toast.current?.show({ severity: 'error', summary: 'Error', detail: 'Error deleting viajes', life: 3000 });
+        }
+    };
+
+    const confirmRecalcularViajes = () => {
+        setRecalcularViajesDialog(true);
+    };
+
+    const hideRecalcularViajesDialog = () => {
+        setRecalcularViajesDialog(false);
+    };
+
+    // Recalcula flete y material de TODOS los viajes ya capturados (lo mismo que hace editar y
+    // guardar un viaje, pero para todos a la vez). Corrige retroactivamente los que quedaron mal
+    // guardados por algún fix en la fórmula (ej. el material que no se multiplicaba por la
+    // Cantidad de Viajes); los viajes nuevos ya se calculan bien solos.
+    const recalcularViajes = async () => {
+        setRecalculandoViajes(true);
+        try {
+            const resultado = await recalcularTotalesTodosLosViajes();
+            toast.current?.show({
+                severity: 'success',
+                summary: 'Recálculo completado',
+                detail: `Se corrigieron ${resultado.actualizados} viaje(s) de ${resultado.revisados} revisados.${resultado.protegidos ? ` ${resultado.protegidos} facturado(s)/pagado(s) se dejaron igual.` : ''}`,
+                life: 6000
+            });
+            setRecalcularViajesDialog(false);
+            fetchViajes().then(setViajes);
+        } catch (error) {
+            console.error('Error recalculando los viajes:', error);
+            toast.current?.show({ severity: 'error', summary: 'Error', detail: 'Error al recalcular los viajes. Intenta de nuevo.', life: 4000 });
+        } finally {
+            setRecalculandoViajes(false);
         }
     };
 
@@ -766,9 +806,14 @@ const Crud = () => {
                         id_m3: m3 ? m3.id : null,
                         caphrsviajes,
                         precio_unidad_viaje: precioRuta ? precioRuta.precio_unidad : null,
-                        // INC-0024: material = precio material × m3 (igual que en Notas y Logística)
+                        // INC-0024: material = precio material × m3 (igual que en Notas y Logística), multiplicado
+                        // también por la cantidad de viajes (igual que el flete).
                         precio_materia_viaje: precioRuta ? precioRuta.precio_materia : 0,
-                        total_materia: precioRuta && metrosCubicosEfectivos && precioRuta.precio_materia > 0 ? precioRuta.precio_materia * metrosCubicosEfectivos : 0, // NOT NULL en la BD
+                        total_materia: precioRuta && metrosCubicosEfectivos && precioRuta.precio_materia > 0
+                            ? (cantidadViajes && cantidadViajes > 0
+                                ? precioRuta.precio_materia * metrosCubicosEfectivos * cantidadViajes
+                                : precioRuta.precio_materia * metrosCubicosEfectivos)
+                            : 0, // NOT NULL en la BD
                         id_operador: operador ? operador.id : null,
                         id_invitado: invitado ? (invitado.id as any) : null,
                         en_renta: enRenta,
@@ -842,6 +887,7 @@ const Crud = () => {
                     <Button label="Eliminar" icon="pi pi-trash" severity="danger" className="mr-2" onClick={confirmDeleteSelected} disabled={!selectedViajes || !selectedViajes.length} />
                     <Button label="Filtros" icon="pi pi-filter" className="p-button-outlined mr-2" onClick={() => setShowFiltros(true)} />
                     <Button label="Carga Masiva" icon="pi pi-file-excel" severity="success" className="p-button-outlined" onClick={abrirCargaMasiva} />
+                    <Button label="Recalcular Viajes" icon="pi pi-calculator" severity="warning" className="p-button-outlined ml-2" onClick={confirmRecalcularViajes} />
                 </div>
             </React.Fragment>
         );
@@ -1124,6 +1170,12 @@ const Crud = () => {
         <>
             <Button label="No" icon="pi pi-times" text onClick={hideDeleteViajesDialog} />
             <Button label="Yes" icon="pi pi-check" text onClick={deleteSelectedViajes} />
+        </>
+    );
+    const recalcularViajesDialogFooter = (
+        <>
+            <Button label="Cancelar" icon="pi pi-times" text onClick={hideRecalcularViajesDialog} disabled={recalculandoViajes} />
+            <Button label="Recalcular" icon="pi pi-check" text onClick={recalcularViajes} loading={recalculandoViajes} />
         </>
     );
 
@@ -1755,6 +1807,17 @@ const Crud = () => {
                         <div className="flex align-items-center justify-content-center">
                             <i className="pi pi-exclamation-triangle mr-3" style={{ fontSize: '2rem' }} />
                             {viaje && <span>Estas seguro de Eliminar los seleccionados?</span>}
+                        </div>
+                    </Dialog>
+
+                    <Dialog visible={recalcularViajesDialog} style={{ width: '500px' }} header="Recalcular Viajes" modal footer={recalcularViajesDialogFooter} onHide={hideRecalcularViajesDialog}>
+                        <div className="flex align-items-center justify-content-center">
+                            <i className="pi pi-exclamation-triangle mr-3" style={{ fontSize: '2rem' }} />
+                            <span>
+                                Esto revisará <b>todos</b> los viajes y recalculará su flete y material, usando los precios ya congelados
+                                en cada viaje (lo mismo que hace editar y guardar un viaje, pero para todos a la vez). No agrega material a
+                                viajes que nunca lo cobraron, y los viajes facturados o pagados no se modifican. ¿Deseas continuar?
+                            </span>
                         </div>
                     </Dialog>
                 </div>

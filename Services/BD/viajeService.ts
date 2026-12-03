@@ -1,5 +1,6 @@
 import { supabase } from '../superbase.service';
 import { fetchAllRows } from './supabasePagination';
+import { extraerM3ManualDeObservaciones } from './m3ManualUtil';
 
 export interface Viaje {
     id?: number;
@@ -40,6 +41,95 @@ export const calcularImporteFlete = (precio_unidad: number, metros_cubicos: numb
     if (viaje.en_renta && viaje.horas_renta) return precio_unidad * metros_cubicos * viaje.horas_renta;
     if (viaje.cantidad_viajes && viaje.cantidad_viajes > 0) return precio_unidad * metros_cubicos * viaje.cantidad_viajes;
     return precio_unidad * metros_cubicos;
+};
+
+// Importe de material de un viaje: precio × m3 × cantidad de viajes (si la tiene). Misma regla
+// que el flete, pero sin el multiplicador de horas de renta (el material no se maneja por hora).
+export const calcularImporteMaterial = (precio_materia: number, metros_cubicos: number, viaje: { cantidad_viajes?: number | null }): number => {
+    if (viaje.cantidad_viajes && viaje.cantidad_viajes > 0) return precio_materia * metros_cubicos * viaje.cantidad_viajes;
+    return precio_materia * metros_cubicos;
+};
+
+// Estatus que ya no se recalculan: lo facturado o pagado se respeta tal cual quedó (igual que en
+// origenDestinoService.ts).
+const ESTATUS_PROTEGIDOS_RECALCULO = ['facturado', 'pagado'];
+
+export interface ResultadoRecalculoViajes {
+    revisados: number;
+    actualizados: number;
+    protegidos: number;
+}
+
+// Recalcula flete y material de TODOS los viajes ya capturados, usando los precios ya
+// congelados en cada uno (precio_unidad_viaje / precio_materia_viaje) y el M3 (del catálogo o
+// manual, anotado en Observaciones) — es el mismo cálculo que se aplica al editar y guardar un
+// viaje, pero para todos a la vez. Sirve para corregir retroactivamente viajes capturados antes
+// de un fix en la fórmula (ej. el material no se multiplicaba por la Cantidad de Viajes). No
+// cambia los precios ni agrega material a viajes que nunca lo cobraron, y respeta los viajes
+// facturados/pagados.
+export const recalcularTotalesTodosLosViajes = async (): Promise<ResultadoRecalculoViajes> => {
+    const [viajes, { data: m3Data, error: errorM3 }] = await Promise.all([
+        fetchAllRows<{
+            id: number;
+            id_m3: number | null;
+            en_renta: boolean | null;
+            horas_renta: number | null;
+            cantidad_viajes: number | null;
+            caphrsviajes: number | null;
+            precio_unidad_viaje: number | null;
+            precio_materia_viaje: number | null;
+            total_materia: number | null;
+            observaciones: string | null;
+            estatus: string | null;
+        }>((sb, from, to) =>
+            sb.from('viajes')
+              .select('id, id_m3, en_renta, horas_renta, cantidad_viajes, caphrsviajes, precio_unidad_viaje, precio_materia_viaje, total_materia, observaciones, estatus')
+              .range(from, to)
+        ),
+        supabase.from('m3').select('id, metros_cubicos')
+    ]);
+
+    if (errorM3) throw errorM3;
+
+    const m3PorId = new Map((m3Data || []).map((m: any) => [m.id, Number(m.metros_cubicos) || 0]));
+
+    const protegidos = viajes.filter(v => ESTATUS_PROTEGIDOS_RECALCULO.includes((v.estatus || '').toLowerCase()));
+    const aRecalcular = viajes.filter(v => !ESTATUS_PROTEGIDOS_RECALCULO.includes((v.estatus || '').toLowerCase()));
+
+    const cambios = aRecalcular
+        .map(v => {
+            const metrosCubicos = v.id_m3 ? m3PorId.get(v.id_m3) || 0 : extraerM3ManualDeObservaciones(v.observaciones) || 0;
+            if (metrosCubicos <= 0) return null;
+
+            const cambio: { id: number; caphrsviajes?: number; total_materia?: number } = { id: v.id };
+
+            const precioUnidad = v.precio_unidad_viaje || 0;
+            if (precioUnidad > 0) {
+                const nuevoFlete = Number(calcularImporteFlete(precioUnidad, metrosCubicos, v).toFixed(2));
+                if (Math.abs(nuevoFlete - (v.caphrsviajes || 0)) >= 0.01) cambio.caphrsviajes = nuevoFlete;
+            }
+
+            // Solo se recalcula el material si el viaje ya lo cobraba (no se le agrega a uno que no lo tenía).
+            const precioMateria = v.precio_materia_viaje || 0;
+            if (precioMateria > 0 && (v.total_materia || 0) > 0) {
+                const nuevoMaterial = Number(calcularImporteMaterial(precioMateria, metrosCubicos, v).toFixed(2));
+                if (Math.abs(nuevoMaterial - (v.total_materia || 0)) >= 0.01) cambio.total_materia = nuevoMaterial;
+            }
+
+            return Object.keys(cambio).length > 1 ? cambio : null;
+        })
+        .filter((c): c is { id: number; caphrsviajes?: number; total_materia?: number } => c !== null);
+
+    const TANDA = 25;
+    for (let i = 0; i < cambios.length; i += TANDA) {
+        const resultados = await Promise.all(
+            cambios.slice(i, i + TANDA).map(({ id, ...cambio }) => supabase.from('viajes').update(cambio).eq('id', id))
+        );
+        const fallo = resultados.find(r => r.error);
+        if (fallo?.error) throw fallo.error;
+    }
+
+    return { revisados: viajes.length, actualizados: cambios.length, protegidos: protegidos.length };
 };
 
 // Flujo de facturación del viaje: se define después de creado, así que puede

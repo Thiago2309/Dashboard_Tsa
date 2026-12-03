@@ -4,23 +4,69 @@ import { fetchAllRows } from './supabasePagination';
 
 export type TipoEntidad = 'Proveedor' | 'Cliente' | 'Colaborador' | 'Invitado' | string;
 
-const fetchTodosLosViajesConInvitado = (): Promise<{ id_invitado: string | number | null; caphrsviajes: number | null }[]> =>
+const fetchTodosLosViajesConInvitado = (): Promise<{ id_invitado: string | number | null; id_cliente: number | null; caphrsviajes: number | null }[]> =>
     fetchAllRows((sb, from, to) =>
         sb.from('viajes')
-          .select('id_invitado, caphrsviajes')
+          .select('id_invitado, id_cliente, caphrsviajes')
           .not('id_invitado', 'is', null)
           .range(from, to)
     );
 
 // Nota: se usa total_invitado (lo que se le PAGA al invitado), no total (lo que se le
 // cobra al cliente) — un mismo registro de renta puede tener cliente e invitado a la vez.
-const fetchTodosLosRentasConInvitado = (): Promise<{ id_invitado: number | null; total_invitado: number | null }[]> =>
+const fetchTodosLosRentasConInvitado = (): Promise<{ id_invitado: number | null; id_cliente: number | null; total_invitado: number | null }[]> =>
     fetchAllRows((sb, from, to) =>
         sb.from('renta_maquinaria')
-          .select('id_invitado, total_invitado')
+          .select('id_invitado, id_cliente, total_invitado')
           .not('id_invitado', 'is', null)
           .range(from, to)
     );
+
+interface ComisionCliente {
+    comision_invitado_porcentaje: number;
+    comision_invitado_monto: number;
+}
+
+const fetchComisionInvitadoPorCliente = async (): Promise<Map<string, ComisionCliente>> => {
+    const { data, error } = await supabase
+        .from('clientes')
+        .select('id, comision_invitado_porcentaje, comision_invitado_monto');
+
+    if (error) throw error;
+
+    return new Map(
+        (data || []).map(c => [
+            String(c.id),
+            {
+                comision_invitado_porcentaje: c.comision_invitado_porcentaje || 0,
+                comision_invitado_monto: c.comision_invitado_monto || 0
+            }
+        ])
+    );
+};
+
+// Monto que realmente se le paga al invitado por un viaje/renta de monto bruto "montoBruto"
+// hecho para el cliente "idCliente". Prioridad: si el cliente tiene % de comisión capturado se
+// usa ese % (reemplaza al % propio del invitado); si no, y tiene un monto fijo capturado, se
+// descuenta ese monto fijo; si el cliente no tiene ninguno configurado, se usa el % de
+// participación propio del invitado (comportamiento global de siempre).
+const calcularMontoNetoInvitado = (
+    montoBruto: number,
+    idCliente: number | string | null,
+    comisionesPorCliente: Map<string, ComisionCliente>,
+    porcentajeParticipacionInvitado: number
+): number => {
+    const comisionCliente = idCliente != null ? comisionesPorCliente.get(String(idCliente)) : undefined;
+
+    if (comisionCliente && comisionCliente.comision_invitado_porcentaje > 0) {
+        return Math.max(0, montoBruto * (1 - comisionCliente.comision_invitado_porcentaje / 100));
+    }
+    if (comisionCliente && comisionCliente.comision_invitado_monto > 0) {
+        return Math.max(0, montoBruto - comisionCliente.comision_invitado_monto);
+    }
+
+    return Math.max(0, montoBruto * (1 - (porcentajeParticipacionInvitado || 0) / 100));
+};
 
 export interface CuentaPorPagarBase {
     id?: number;
@@ -186,12 +232,12 @@ export const fetchEntidadesConCuentas = async (tipo?: TipoEntidad): Promise<Resu
 
     if (tipo === 'Proveedor') return resumenProveedores;
 
-    // Para invitados: el Monto Total se calcula dinámicamente sumando el FLETE (caphrsviajes)
-    // de sus viajes vinculados (si tiene etiqueta "camion") y/o el total de sus rentas de
-    // maquinaria vinculadas (si tiene etiqueta "maquinaria"), y descontando su % de
-    // participación sobre esa suma, igual que en Cuentas por Cobrar (no se confía en el saldo
-    // acumulado manualmente en cuentas_por_pagar, que puede quedar desactualizado). El
-    // material (total_materia) no forma parte del pago del invitado.
+    // Para invitados: el Monto Total se calcula dinámicamente sumando, viaje por viaje (si tiene
+    // etiqueta "camion") y/o renta por renta (si tiene etiqueta "maquinaria"), el neto de cada
+    // uno — ver calcularMontoNetoInvitado: la comisión del cliente de ese viaje/renta si la
+    // tiene configurada, o si no, el % de participación propio del invitado — en vez de confiar
+    // en el saldo acumulado manualmente en cuentas_por_pagar, que puede quedar desactualizado.
+    // El material (total_materia) no forma parte del pago del invitado.
     if (tipo === 'Invitado') {
         const { data: invitados, error: errorInvitados } = await supabase
             .from('invitados')
@@ -199,24 +245,30 @@ export const fetchEntidadesConCuentas = async (tipo?: TipoEntidad): Promise<Resu
 
         if (errorInvitados) throw errorInvitados;
 
-        const [viajesInvitados, rentasInvitados] = await Promise.all([
+        const [viajesInvitados, rentasInvitados, comisionesPorCliente] = await Promise.all([
             fetchTodosLosViajesConInvitado(),
-            fetchTodosLosRentasConInvitado()
+            fetchTodosLosRentasConInvitado(),
+            fetchComisionInvitadoPorCliente()
         ]);
 
-        const totalViajesPorInvitado = viajesInvitados.reduce((acc, v) => {
+        // Cada viaje/renta se descuenta individualmente: la comisión del cliente de ese viaje
+        // (si tiene % o monto fijo capturado) o, si el cliente no tiene nada configurado, el %
+        // de participación propio del invitado.
+        const viajesPorInvitado = viajesInvitados.reduce((acc, v) => {
             if (!v.id_invitado) return acc;
             const key = String(v.id_invitado);
-            acc[key] = (acc[key] || 0) + (v.caphrsviajes || 0);
+            acc[key] = acc[key] || [];
+            acc[key].push(v);
             return acc;
-        }, {} as Record<string, number>);
+        }, {} as Record<string, typeof viajesInvitados>);
 
-        const totalRentasPorInvitado = rentasInvitados.reduce((acc, r) => {
+        const rentasPorInvitado = rentasInvitados.reduce((acc, r) => {
             if (!r.id_invitado) return acc;
             const key = String(r.id_invitado);
-            acc[key] = (acc[key] || 0) + (r.total_invitado || 0);
+            acc[key] = acc[key] || [];
+            acc[key].push(r);
             return acc;
-        }, {} as Record<string, number>);
+        }, {} as Record<string, typeof rentasInvitados>);
 
         const { data: cuentasInvitado } = await supabase
             .from('cuentas_por_pagar')
@@ -225,17 +277,19 @@ export const fetchEntidadesConCuentas = async (tipo?: TipoEntidad): Promise<Resu
 
         return invitados?.map(invitado => {
             const etiquetas: string[] = (invitado as any).etiquetas || [];
+            const porcentajeInvitado = invitado.porcentaje_participacion || 0;
 
             let totalDeuda = 0;
             if (etiquetas.includes('camion')) {
-                totalDeuda += totalViajesPorInvitado[String(invitado.id)] || 0;
+                totalDeuda += (viajesPorInvitado[String(invitado.id)] || [])
+                    .reduce((sum, v) => sum + calcularMontoNetoInvitado(v.caphrsviajes || 0, v.id_cliente, comisionesPorCliente, porcentajeInvitado), 0);
             }
             if (etiquetas.includes('maquinaria')) {
-                totalDeuda += totalRentasPorInvitado[String(invitado.id)] || 0;
+                totalDeuda += (rentasPorInvitado[String(invitado.id)] || [])
+                    .reduce((sum, r) => sum + calcularMontoNetoInvitado(r.total_invitado || 0, r.id_cliente, comisionesPorCliente, porcentajeInvitado), 0);
             }
 
-            const porcentaje = (invitado.porcentaje_participacion || 0) / 100;
-            const saldoCalculado = totalDeuda * (1 - porcentaje);
+            const saldoCalculado = totalDeuda;
 
             const cuentas = cuentasInvitado?.filter(c => c.id_entidad === invitado.id) || [];
             const totalPagado = cuentas.reduce((sum, c) => sum + (c.monto || 0), 0);
@@ -284,9 +338,10 @@ export const fetchEntidadesConCuentas = async (tipo?: TipoEntidad): Promise<Resu
     return tipo === 'Cliente' ? resumenClientes : [...resumenProveedores, ...resumenClientes];
 };
 
-// Recalcula el Monto Total real de un invitado sumando el flete de sus viajes vinculados y
-// descontando su % de participación sobre esa suma, y lo persiste en su(s) cuenta(s) por
-// pagar (igual que fetchCuentasPorCliente hace con las cuentas por cobrar de clientes).
+// Recalcula el Monto Total real de un invitado sumando, viaje por viaje y renta por renta, el
+// neto de cada uno (comisión del cliente de ese viaje/renta si la tiene configurada, o si no, el
+// % de participación propio del invitado — ver calcularMontoNetoInvitado), y lo persiste en su(s)
+// cuenta(s) por pagar (igual que fetchCuentasPorCliente hace con las cuentas por cobrar de clientes).
 const fetchCuentasInvitado = async (id_entidad: number): Promise<CuentaPorPagar[]> => {
     const { data: invitado, error: errorInvitado } = await supabase
         .from('invitados')
@@ -297,31 +352,32 @@ const fetchCuentasInvitado = async (id_entidad: number): Promise<CuentaPorPagar[
     if (errorInvitado) throw errorInvitado;
 
     const etiquetas: string[] = (invitado as any).etiquetas || [];
+    const porcentajeInvitado = invitado.porcentaje_participacion || 0;
+    const comisionesPorCliente = await fetchComisionInvitadoPorCliente();
     let totalDeuda = 0;
 
     if (etiquetas.includes('camion')) {
         const { data: viajes, error: errorViajes } = await supabase
             .from('viajes')
-            .select('caphrsviajes')
+            .select('caphrsviajes, id_cliente')
             .eq('id_invitado', String(id_entidad));
 
         if (errorViajes) throw errorViajes;
-        totalDeuda += viajes?.reduce((sum, v) => sum + (v.caphrsviajes || 0), 0) || 0;
+        totalDeuda += viajes?.reduce((sum, v) => sum + calcularMontoNetoInvitado(v.caphrsviajes || 0, v.id_cliente, comisionesPorCliente, porcentajeInvitado), 0) || 0;
     }
 
     if (etiquetas.includes('maquinaria')) {
         // total_invitado: lo que se le PAGA al invitado, no lo que se le cobra al cliente.
         const { data: rentas, error: errorRentas } = await supabase
             .from('renta_maquinaria')
-            .select('total_invitado')
+            .select('total_invitado, id_cliente')
             .eq('id_invitado', id_entidad);
 
         if (errorRentas) throw errorRentas;
-        totalDeuda += rentas?.reduce((sum, r) => sum + (r.total_invitado || 0), 0) || 0;
+        totalDeuda += rentas?.reduce((sum, r) => sum + calcularMontoNetoInvitado(r.total_invitado || 0, r.id_cliente, comisionesPorCliente, porcentajeInvitado), 0) || 0;
     }
 
-    const porcentaje = (invitado.porcentaje_participacion || 0) / 100;
-    const saldoCalculado = Number((totalDeuda * (1 - porcentaje)).toFixed(2));
+    const saldoCalculado = Number(totalDeuda.toFixed(2));
 
     const { data: cuentas, error: errorCuentas } = await supabase
         .from('cuentas_por_pagar')

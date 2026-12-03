@@ -230,7 +230,12 @@ export const actualizarPrecioOrigenDestinoDesdeFecha = async (
         if ((v.total_materia || 0) > 0 && Number(v.precio_materia_viaje ?? -1) !== nuevoPrecioMateria) {
             cambio.precio_materia_viaje = nuevoPrecioMateria;
             if (metrosCubicos > 0) {
-                cambio.total_materia = nuevoPrecioMateria > 0 ? nuevoPrecioMateria * metrosCubicos : 0; // NOT NULL en la BD
+                // El material también se multiplica por la cantidad de viajes, igual que el flete.
+                cambio.total_materia = nuevoPrecioMateria > 0
+                    ? (v.cantidad_viajes && v.cantidad_viajes > 0
+                        ? nuevoPrecioMateria * metrosCubicos * v.cantidad_viajes
+                        : nuevoPrecioMateria * metrosCubicos)
+                    : 0; // NOT NULL en la BD
             } else if (v.total_materia && v.precio_materia_viaje) {
                 cambio.total_materia = (v.total_materia * nuevoPrecioMateria) / v.precio_materia_viaje;
             }

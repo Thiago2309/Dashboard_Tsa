@@ -21,6 +21,12 @@ export interface Cliente {
     codigo_postal?: string;
     obra?: string;
     porcentaje_administrativo?: number;
+    // Comisión que se descuenta a los invitados (dueños de camión/maquinaria externos) en los
+    // viajes/rentas de ESTE cliente. Prioridad: si hay %, se usa el % sobre el monto del viaje;
+    // si no hay % (0 o vacío), se usa el monto fijo en efectivo. Si ninguno está capturado, se
+    // sigue usando el porcentaje_participacion propio del invitado (ver invitadosService.ts).
+    comision_invitado_porcentaje?: number;
+    comision_invitado_monto?: number;
     estatus?: number; // 1 = Activo, 0 = Inactivo
     etiquetas?: EtiquetaCliente[]; // Camion (viajes) y/o Maquinaria (renta_maquinaria)
 }
@@ -40,6 +46,8 @@ const transformClienteData = (data: any): Cliente => ({
     codigo_postal: data.codigo_postal || '-',
     obra: data.obra || '-',
     porcentaje_administrativo: data.porcentaje_administrativo ?? 0,
+    comision_invitado_porcentaje: data.comision_invitado_porcentaje ?? 0,
+    comision_invitado_monto: data.comision_invitado_monto ?? 0,
     estatus: data.estatus ?? 1, // Default to 0 if not provided
     etiquetas: data.etiquetas || [],
 });
@@ -112,6 +120,8 @@ export const updateCliente = async (cliente: Cliente): Promise<Cliente> => {
             codigo_postal: cliente.codigo_postal,
             obra: cliente.obra,
             porcentaje_administrativo: cliente.porcentaje_administrativo,
+            comision_invitado_porcentaje: cliente.comision_invitado_porcentaje,
+            comision_invitado_monto: cliente.comision_invitado_monto,
             estatus: cliente.estatus,
             etiquetas: cliente.etiquetas || []
         })

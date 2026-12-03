@@ -30,6 +30,8 @@ const ClientesCrud = () => {
         obra: '',
         estatus: undefined,
         porcentaje_administrativo: 0,
+        comision_invitado_porcentaje: 0,
+        comision_invitado_monto: 0,
         etiquetas: [],
     };
 
@@ -292,6 +294,21 @@ const ClientesCrud = () => {
         );
     };
 
+    const comisionInvitadoBodyTemplate = (rowData: Cliente) => {
+        let valor = '-';
+        if (rowData.comision_invitado_porcentaje && rowData.comision_invitado_porcentaje > 0) {
+            valor = `${rowData.comision_invitado_porcentaje}%`;
+        } else if (rowData.comision_invitado_monto && rowData.comision_invitado_monto > 0) {
+            valor = `$${rowData.comision_invitado_monto.toLocaleString('es-MX')}`;
+        }
+        return (
+            <>
+                <span className="p-column-title">Comisión Invitados</span>
+                {valor}
+            </>
+        );
+    };
+
     const etiquetasBodyTemplate = (rowData: Cliente) => {
         if (!rowData.etiquetas || rowData.etiquetas.length === 0) return <span>-</span>;
         return (
@@ -388,6 +405,7 @@ const ClientesCrud = () => {
                         <Column field="CFDI" header="CFDI" sortable body={cfdiBodyTemplate}></Column>
                         <Column field="Regimen_Fiscal" header="Régimen Fiscal" sortable body={RegiFiscalBodyTemplate}></Column>
                         <Column field="porcentaje_administrativo" header="% Admin" sortable body={porcentajeAdminBodyTemplate}></Column>
+                        <Column field="comision_invitado" header="Comisión Invitados" body={comisionInvitadoBodyTemplate}></Column>
                         <Column field="Obra" header="Obra" sortable body={obraBodyTemplate}></Column>
                         <Column field="estatus" header="Status" sortable body={estatusBodyTemplate}></Column>
                         <Column header="Acción" body={actionBodyTemplate} headerStyle={{ minWidth: '10rem' }}></Column>
@@ -548,6 +566,39 @@ const ClientesCrud = () => {
                                 placeholder="Ej: 5%"
                             />
                             <small>Porcentaje que se aplicará a las cuentas por cobrar</small>
+                        </div>
+
+                        <div className="field">
+                            <label htmlFor="comision_invitado_porcentaje">% Comisión Invitados</label>
+                            <InputNumber
+                                id="comision_invitado_porcentaje"
+                                value={cliente.comision_invitado_porcentaje || 0}
+                                onValueChange={(e) => setCliente({ ...cliente, comision_invitado_porcentaje: e.value || 0 })}
+                                mode="decimal"
+                                min={0}
+                                max={100}
+                                suffix="%"
+                                placeholder="Ej: 10%"
+                            />
+                            <small>
+                                Se descuenta de lo que se le paga a tus invitados (dueños externos de camión/maquinaria) por viajes
+                                de este cliente. Si capturas un %, se usa el %; si lo dejas en 0, se usa el monto fijo en efectivo de abajo.
+                            </small>
+                        </div>
+
+                        <div className="field">
+                            <label htmlFor="comision_invitado_monto">Monto Comisión Invitados (efectivo)</label>
+                            <InputNumber
+                                id="comision_invitado_monto"
+                                value={cliente.comision_invitado_monto || 0}
+                                onValueChange={(e) => setCliente({ ...cliente, comision_invitado_monto: e.value || 0 })}
+                                mode="currency"
+                                currency="MXN"
+                                locale="es-MX"
+                                min={0}
+                                placeholder="Ej: $500"
+                            />
+                            <small>Solo se usa si el % de comisión de arriba está en 0.</small>
                         </div>
 
                         <div className="field">

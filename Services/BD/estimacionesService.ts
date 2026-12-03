@@ -824,7 +824,7 @@ export const fetchViajesConFiltrosOptimizado = async (filtros: FiltrosEstimacion
   const invitadosMap = new Map<string, string>(invitadosData.map((i: any) => [String(i.id), i.empresa || '']));
 
   // 5. Procesar todos los viajes usando los mapas
-  return viajes.map((viaje, index) => {
+  const viajesProcesados = viajes.map((viaje) => {
     const v = viaje as any;
     // INC-0024: si el viaje es de un invitado, el operador no está en el catálogo; se usa el nombre que
     // se escribió a mano (guardado en Observaciones).
@@ -866,12 +866,24 @@ export const fetchViajesConFiltrosOptimizado = async (filtros: FiltrosEstimacion
       es_invitado: !!v.id_invitado,
       horas_renta: v.en_renta ? Number(v.horas_renta) || 0 : 0,
       total_viaje: totalFlete + totalMaterial,
-      numero_viaje: index + 1,
       origen: origen,
       destino: destino,
       estatus: v.estatus ?? null
     };
   });
+
+  // 6. Aplicar los filtros de operador/material/origen/destino: los dropdowns del diálogo de
+  // filtros mandan el valor exacto del catálogo (ver fetchOpcionesFiltros), así que se comparan
+  // tal cual. Estos filtros no se pueden aplicar en la consulta a Supabase porque operador,
+  // material y origen/destino se resuelven aquí a partir de mapas, no de un join embebido.
+  const viajesFiltrados = viajesProcesados.filter(v =>
+    (!filtros.operador || v.operador === filtros.operador) &&
+    (!filtros.material || v.material === filtros.material) &&
+    (!filtros.origen || v.origen === filtros.origen) &&
+    (!filtros.destino || v.destino === filtros.destino)
+  );
+
+  return viajesFiltrados.map((v, index) => ({ ...v, numero_viaje: index + 1 }));
 };
 
 // export const exportarEstimacionExcel = async (

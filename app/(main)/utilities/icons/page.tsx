@@ -204,9 +204,12 @@ const FormularioNotaViaje = () => {
                 caphrsviajes = precio_unidad * metros_cubicos * viaje.cantidad_viajes;
             }
 
-            // Si existe precio de material, calculamos su total usando los metros cúbicos
+            // Si existe precio de material, calculamos su total usando los metros cúbicos,
+            // multiplicado también por la cantidad de viajes (igual que el flete).
             if (precio_materia > 0) {
-                total_materia = precio_materia * metros_cubicos;
+                total_materia = viaje.cantidad_viajes && viaje.cantidad_viajes > 0
+                    ? precio_materia * metros_cubicos * viaje.cantidad_viajes
+                    : precio_materia * metros_cubicos;
             }
 
             console.log('precio_unidad:', precio_unidad);
